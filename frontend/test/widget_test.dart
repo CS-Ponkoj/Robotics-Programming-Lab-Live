@@ -781,6 +781,159 @@ void main() {
     });
   }
 
+  testWidgets('run tests sends edits the editor made without onChanged', (
+    WidgetTester tester,
+  ) async {
+    final submitted = <String>[];
+    final client = workspaceClient(submitted: submitted);
+    addTearDown(client.close);
+    addTearDown(clearLearningProgress);
+
+    await http.runWithClient(() async {
+      await tester.pumpWidget(assignmentWorkspaceApp());
+      await tester.pumpAndSettle();
+      // Enter auto-indent, Tab, comment toggling and undo change the
+      // controller directly, without the field's onChanged callback.
+      final field = tester.widget<CodeField>(find.byType(CodeField));
+      field.controller.fullText = 'print(2)';
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('run-tests-button')));
+      await tester.pumpAndSettle();
+    }, () => client);
+
+    expect(submitted, hasLength(1));
+    expect(submitted.single, contains('print(2)'));
+    expect(submitted.single, isNot(contains('print(1)')));
+  });
+
+  testWidgets('wide screens show Results as a column that can pop out', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1600, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final submitted = <String>[];
+    // A graded run, so the panel shows real feedback, not an error.
+    final graded = Completer<http.Response>()
+      ..complete(http.Response(
+        jsonEncode({
+          'id': 1,
+          'submission_id': 'submission-1',
+          'assignment_version': 1,
+          'tested_vals': <dynamic>[],
+          'pass': false,
+          'ex_success': true,
+          'unittest_results': ['Recheck the approach.'],
+          'unittest_pass_results': [false],
+          'code_exec_result': '',
+          'code_output': '',
+          'hint': '',
+          'evidence': [
+            {
+              'test_id': 'approach',
+              'label': 'Approach distance',
+              'passed': false,
+              'message': 'Recheck the approach.',
+            },
+          ],
+        }),
+        200,
+      ));
+    final client =
+        workspaceClient(submitted: submitted, submitResponse: graded);
+    addTearDown(client.close);
+    addTearDown(clearLearningProgress);
+    const column = Key('assignment-results-column');
+    const window = Key('results-window');
+
+    await http.runWithClient(() async {
+      await tester.pumpWidget(MaterialApp(
+        theme: buildAppTheme(),
+        home: const app.MyHomePage(title: 'Assignment 1: Navigation', id: 1),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byKey(column), findsNothing);
+
+      await tester.tap(find.byKey(const Key('run-tests-button')));
+      await tester.pumpAndSettle();
+      // Beside the workspace at the far right, not over it.
+      expect(find.byKey(column), findsOneWidget);
+      expect(find.byType(Drawer), findsNothing);
+      expect(
+        tester.getTopLeft(find.byKey(column)).dx,
+        greaterThan(tester
+            .getTopRight(find.byKey(const Key('assignment-editor-panel')))
+            .dx),
+      );
+      expect(tester.getTopRight(find.byKey(column)).dx, greaterThan(1500));
+      final graded = find.descendant(
+        of: find.byKey(const Key('assignment-results-panel')),
+        matching: find.text('Approach distance'),
+      );
+      expect(graded, findsWidgets);
+
+      final before = tester.getSize(find.byKey(column)).width;
+      await tester.drag(
+          find.byKey(const Key('results-resize-handle')), const Offset(-100, 0));
+      await tester.pump();
+      expect(tester.getSize(find.byKey(column)).width, greaterThan(before));
+
+      await tester.tap(find.byKey(const Key('results-pop-out-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(column), findsNothing);
+      expect(find.byKey(window), findsOneWidget);
+      expect(graded, findsWidgets);
+
+      await tester.tap(find.byKey(const Key('results-pop-out-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(window), findsNothing);
+      expect(find.byKey(column), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('minimize-results-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(column), findsNothing);
+      expect(find.byKey(const Key('assignment-results-panel')), findsNothing);
+
+      // Reopening shows the same run without running it again.
+      await tester.tap(find.byKey(const Key('open-results-button')).first);
+      await tester.pumpAndSettle();
+      expect(find.byKey(column), findsOneWidget);
+      expect(graded, findsWidgets);
+      expect(submitted, hasLength(1));
+    }, () => client);
+  });
+
+  for (final width in [1400.0, 1399.0]) {
+    testWidgets('Results at ${width.round()} px fits without overflow', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final client = workspaceClient(submitted: <String>[]);
+      addTearDown(client.close);
+      addTearDown(clearLearningProgress);
+
+      await http.runWithClient(() async {
+        await tester.pumpWidget(MaterialApp(
+          theme: buildAppTheme(),
+          home:
+              const app.MyHomePage(title: 'Assignment 1: Navigation', id: 1),
+        ));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('run-tests-button')));
+        await tester.pumpAndSettle();
+      }, () => client);
+
+      // From 1400 px Results is a column; below it, the slide-in panel.
+      expect(find.byKey(const Key('assignment-results-column')),
+          width >= 1400 ? findsOneWidget : findsNothing);
+      expect(find.byType(Drawer), width >= 1400 ? findsNothing : findsOneWidget);
+      expect(find.byKey(const Key('assignment-results-panel')), findsOneWidget);
+    });
+  }
+
   testWidgets('AI tutoring switch is disabled when the server has no AI', (
     WidgetTester tester,
   ) async {

@@ -145,6 +145,15 @@ class _MyHomePageState extends State<MyHomePage> {
   // Null until moved: the window starts at the top right of the workspace.
   Offset? _simOffset;
   double _simSize = 660;
+  // Results on wide screens: a full-height column at the far right, or its
+  // own window. Narrow screens keep the slide-in panel.
+  bool _resultsVisible = false;
+  bool _resultsFloating = false;
+  double _resultsWidth = 440;
+  Offset? _resultsOffset;
+  Size _resultsWindowSize = const Size(480, 640);
+  // When both float, the one used last is drawn on top.
+  bool _simWindowOnTop = false;
   // Share of the right column the docked panel takes; kept for the session.
   double _simDockFraction = kSimDockDefault;
   // The moment and view a failed check asked the replay to show.
@@ -408,6 +417,14 @@ class _MyHomePageState extends State<MyHomePage> {
     _saveDraft(updatedCode);
   }
 
+  /// The editor's own key actions (Enter auto-indent, Tab, Shift+Tab,
+  /// comment toggling, undo and redo) change the text without calling
+  /// onChanged, so read the editor before using [_code] for a run.
+  void _syncEditorCode() {
+    if (_init || !_selectedProjectFileEditable) return;
+    if (_controller.fullText != _code) _handleEditableCodeChanged();
+  }
+
   void _selectProjectFile(AssignmentProjectFile file) {
     if (_selectedProjectFileEditable) {
       _saveDraft(_controller.fullText);
@@ -436,6 +453,7 @@ class _MyHomePageState extends State<MyHomePage> {
     // Until the assignment loads, _code is not the code shown in the editor;
     // running now would wrongly report an empty editor.
     if (_init) return;
+    _syncEditorCode();
     if (!hasNonWhitespaceCode(_code)) {
       setState(() {
         _submitted = false;
@@ -531,6 +549,7 @@ class _MyHomePageState extends State<MyHomePage> {
 
   void _runSimulation({bool keepFocus = false}) {
     if (_init || _isSimulating || _isRunning) return;
+    _syncEditorCode();
     if (!keepFocus) _simFocus = null;
     if (!hasNonWhitespaceCode(_code)) {
       setState(() {
@@ -542,6 +561,7 @@ class _MyHomePageState extends State<MyHomePage> {
     final simulatedCode = _code;
     final simulation = runSimulation(widget.id, simulatedCode);
     setState(() {
+      _simWindowOnTop = true;
       _isSimulating = true;
       _simulation = simulation;
       _simCollapsed = false;
@@ -578,9 +598,11 @@ class _MyHomePageState extends State<MyHomePage> {
   void _watchInSimulation(String hintKey) {
     final focus = SimFocus.forHint(hintKey, ++_simFocusToken);
     if (focus == null) return;
-    _scaffoldKey.currentState?.closeEndDrawer();
+    _closeResultsOverlay();
+    _syncEditorCode();
     final needsRun = _simulation == null || _terminalSimulatedCode != _code;
     setState(() {
+      _simWindowOnTop = true;
       _simFocus = focus;
       _simCollapsed = false;
       if (MediaQuery.sizeOf(context).width < 900) _selectedWorkspaceTab = 2;
@@ -659,8 +681,10 @@ class _MyHomePageState extends State<MyHomePage> {
                   setState(() => _simCollapsed = !_simCollapsed),
               onToggleMode: _toggleSimMode,
               onFullScreen: _openSimFullScreen,
-              onHeaderDrag: (details) => setState(
-                  () => _simOffset = Offset(left, top) + details.delta),
+              onHeaderDrag: (details) => setState(() {
+                _simWindowOnTop = true;
+                _simOffset = Offset(left, top) + details.delta;
+              }),
               focus: _simFocus,
             ),
           ),
@@ -693,6 +717,7 @@ class _MyHomePageState extends State<MyHomePage> {
   Future<void> _openPlayground() async {
     final functionName = _playgroundFunction;
     if (_init || functionName == null) return;
+    _syncEditorCode();
     if (_playgroundHistoryCode != _code) {
       _playgroundHistory = const [];
       _playgroundHistoryCode = _code;
@@ -1014,8 +1039,20 @@ class _MyHomePageState extends State<MyHomePage> {
     });
   }
 
+  /// The Results column width, kept so the workspace beside it stays usable.
+  double _resultsColumnWidth(double screenWidth) => _resultsWidth
+      .clamp(
+          320.0,
+          math.max(320.0, screenWidth - kWorkspaceMinWidthBesideResults))
+      .toDouble();
+
   void _resizeWorkspace(double horizontalDelta) {
-    final workspaceWidth = MediaQuery.sizeOf(context).width;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    // The editor and instructions share what the Results column leaves.
+    final workspaceWidth =
+        _dockResults && _resultsVisible && !_resultsFloating
+            ? screenWidth - _resultsColumnWidth(screenWidth) - 12
+            : screenWidth;
     setState(() {
       _editorWidthFraction =
           (_editorWidthFraction + horizontalDelta / workspaceWidth).clamp(
@@ -1047,8 +1084,99 @@ class _MyHomePageState extends State<MyHomePage> {
     });
   }
 
+  /// Wide screens show Results beside the workspace instead of over it.
+  bool get _dockResults =>
+      MediaQuery.sizeOf(context).width >= kResultsColumnMinWidth;
+
   void _openResultsPanel() {
-    _scaffoldKey.currentState?.openEndDrawer();
+    if (_dockResults) {
+      if (!_resultsVisible || _simWindowOnTop) {
+        setState(() {
+          _resultsVisible = true;
+          _simWindowOnTop = false;
+        });
+      }
+    } else {
+      _scaffoldKey.currentState?.openEndDrawer();
+    }
+  }
+
+  void _minimizeResults() {
+    if (_dockResults) {
+      setState(() => _resultsVisible = false);
+    } else {
+      _scaffoldKey.currentState?.closeEndDrawer();
+    }
+  }
+
+  /// The slide-in panel covers the editor and the replay, so close it before
+  /// showing them; the column and the window stay beside them.
+  void _closeResultsOverlay() {
+    if (!_dockResults) _scaffoldKey.currentState?.closeEndDrawer();
+  }
+
+  void _toggleResultsWindow() => setState(() {
+        _resultsFloating = !_resultsFloating;
+        _resultsVisible = true;
+      });
+
+  /// Results as its own window: drag the header to move it and the corner
+  /// to resize it.
+  Widget _floatingResultsPanel(BoxConstraints area) {
+    final width = _resultsWindowSize.width
+        .clamp(320.0, math.max(320.0, area.maxWidth - 16))
+        .toDouble();
+    final height = _resultsWindowSize.height
+        .clamp(240.0, math.max(240.0, area.maxHeight - 16))
+        .toDouble();
+    final offset = _resultsOffset ?? Offset(area.maxWidth - width - 16, 16);
+    final left =
+        offset.dx.clamp(0.0, math.max(0.0, area.maxWidth - width)).toDouble();
+    final top =
+        offset.dy.clamp(0.0, math.max(0.0, area.maxHeight - 48)).toDouble();
+    return Positioned(
+      key: const Key('results-window'),
+      left: left,
+      top: top,
+      width: width,
+      height: height,
+      child: Material(
+        elevation: 8,
+        clipBehavior: Clip.antiAlias,
+        borderRadius: BorderRadius.circular(AppRadii.sm),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: _resultsPanel(
+                onHeaderDrag: (details) => setState(() {
+                  _simWindowOnTop = false;
+                  _resultsOffset = Offset(left, top) + details.delta;
+                }),
+              ),
+            ),
+            Positioned(
+              right: 0,
+              bottom: 0,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.resizeDownRight,
+                child: GestureDetector(
+                  key: const Key('results-window-resize'),
+                  onPanUpdate: (details) => setState(() => _resultsWindowSize =
+                      Size(width + details.delta.dx,
+                          height + details.delta.dy)),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(LucideIcons.maximize2,
+                        size: 16,
+                        color: Theme.of(context).colorScheme.outline),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _setAiTutor(bool value) {
@@ -1056,11 +1184,17 @@ class _MyHomePageState extends State<MyHomePage> {
     unawaited(_trackWorkspaceEvent('ai_tutor_toggled', {'enabled': value}));
   }
 
-  Widget _resultsPanel() => ColoredBox(
+  Widget _resultsPanel({GestureDragUpdateCallback? onHeaderDrag}) => ColoredBox(
         color: AppColors.resultsSurface,
         child: SafeArea(
           child: Column(key: const Key('assignment-results-panel'), children: [
-            Container(
+            MouseRegion(
+              cursor: onHeaderDrag == null
+                  ? MouseCursor.defer
+                  : SystemMouseCursors.move,
+              child: GestureDetector(
+                onPanUpdate: onHeaderDrag,
+                child: Container(
               decoration: const BoxDecoration(
                 color: AppColors.resultsHeader,
                 border: Border(bottom: BorderSide(color: AppColors.border)),
@@ -1091,13 +1225,26 @@ class _MyHomePageState extends State<MyHomePage> {
                       onChanged: _aiTutorAvailable ? _setAiTutor : null,
                     ),
                   ),
+                if (_dockResults)
+                  IconButton(
+                    key: const Key('results-pop-out-button'),
+                    tooltip: _resultsFloating
+                        ? 'Dock at the right'
+                        : 'Pop out into its own window',
+                    onPressed: _toggleResultsWindow,
+                    icon: Icon(_resultsFloating
+                        ? LucideIcons.panelRight
+                        : LucideIcons.externalLink),
+                  ),
                 IconButton(
                   key: const Key('minimize-results-button'),
                   tooltip: 'Minimize results',
-                  onPressed: () => _scaffoldKey.currentState?.closeEndDrawer(),
+                  onPressed: _minimizeResults,
                   icon: const Icon(LucideIcons.panelRightClose),
                 ),
               ]),
+            ),
+              ),
             ),
               Expanded(
                 child: _emptyCodeAttempted
@@ -1128,8 +1275,7 @@ class _MyHomePageState extends State<MyHomePage> {
                                     runNumber: _runNumber,
                                     errorLine: _diagnosticLine,
                                     onGoToLine: (line) {
-                                      _scaffoldKey.currentState
-                                          ?.closeEndDrawer();
+                                      _closeResultsOverlay();
                                       _openLineInEditor(line);
                                     },
                                     aiTutorEnabled: _aiTutorOn,
@@ -1172,6 +1318,11 @@ class _MyHomePageState extends State<MyHomePage> {
         : _selectedWorkspaceTab == 1 || showSimTab;
     final showResizeHandle =
         useDesktopLayout && _workspaceFocus == AssignmentWorkspaceFocus.none;
+    final dockResults = _dockResults;
+    final showResultsColumn =
+        dockResults && _resultsVisible && !_resultsFloating;
+    final showResultsWindow =
+        dockResults && _resultsVisible && _resultsFloating;
     // Saved work shows as in progress, whether it is on this device or
     // came back from the server.
     final serverDraft = _serverDraft;
@@ -1301,13 +1452,15 @@ class _MyHomePageState extends State<MyHomePage> {
             // Results slide in without dimming the editor, so the terminal
             // stays readable next to the feedback.
             drawerScrimColor: Colors.transparent,
-            endDrawer: Drawer(
-              width: MediaQuery.sizeOf(context).width >= 600
-                  ? 520
-                  : MediaQuery.sizeOf(context).width * 0.94,
-              backgroundColor: AppColors.resultsSurface,
-              child: _resultsPanel(),
-            ),
+            endDrawer: dockResults
+                ? null
+                : Drawer(
+                    width: MediaQuery.sizeOf(context).width >= 600
+                        ? 520
+                        : MediaQuery.sizeOf(context).width * 0.94,
+                    backgroundColor: AppColors.resultsSurface,
+                    child: _resultsPanel(),
+                  ),
             body: LayoutBuilder(
               builder: (context, bodyArea) => Stack(
                 children: [
@@ -1757,13 +1910,45 @@ class _MyHomePageState extends State<MyHomePage> {
                                     ],
                                   )),
                         ),
+                      // ─── Far right: Results, full height ───────────
+                      if (showResultsColumn) ...[
+                        ResultsResizeHandle(
+                          onDragUpdate: (dx) => setState(() => _resultsWidth =
+                              (_resultsWidth - dx)
+                                  .clamp(
+                                      320.0,
+                                      math.max(
+                                          320.0,
+                                          bodyArea.maxWidth -
+                                              kWorkspaceMinWidthBesideResults))
+                                  .toDouble()),
+                        ),
+                        Container(
+                          key: const Key('assignment-results-column'),
+                          width: _resultsColumnWidth(bodyArea.maxWidth),
+                          margin: const EdgeInsets.fromLTRB(
+                              0, AppSpacing.sm, AppSpacing.sm, AppSpacing.sm),
+                          clipBehavior: Clip.antiAlias,
+                          decoration: workspaceCardDecoration(
+                            context,
+                            framed: true,
+                            color: AppColors.resultsSurface,
+                          ),
+                          foregroundDecoration: workspaceCardEdge(),
+                          child: _resultsPanel(),
+                        ),
+                      ],
                     ],
                   ),
                 ),
               ],
             ),
                   ),
-                  if (showFloatingSim) _floatingSimPanel(bodyArea),
+                  if (showFloatingSim && !_simWindowOnTop)
+                    _floatingSimPanel(bodyArea),
+                  if (showResultsWindow) _floatingResultsPanel(bodyArea),
+                  if (showFloatingSim && _simWindowOnTop)
+                    _floatingSimPanel(bodyArea),
                 ],
               ),
             ),
@@ -3831,6 +4016,49 @@ class _FileTab extends StatelessWidget {
                   else
                     const SizedBox(width: 6),
                 ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The width at which Results becomes a column beside the workspace.
+const kResultsColumnMinWidth = 1400.0;
+
+/// The editor and instructions keep at least this much width beside it.
+const kWorkspaceMinWidthBesideResults = 960.0;
+
+/// Drags the edge between the workspace and the Results column.
+class ResultsResizeHandle extends StatelessWidget {
+  const ResultsResizeHandle({super.key, required this.onDragUpdate});
+
+  final ValueChanged<double> onDragUpdate;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: 'Resize results',
+      onIncrease: () => onDragUpdate(-40),
+      onDecrease: () => onDragUpdate(40),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeColumn,
+        child: GestureDetector(
+          key: const Key('results-resize-handle'),
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragUpdate: (details) => onDragUpdate(details.delta.dx),
+          child: Container(
+            width: 12,
+            color: Colors.transparent,
+            alignment: Alignment.center,
+            child: Container(
+              width: 2,
+              height: 40,
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.outlineVariant,
+                borderRadius: BorderRadius.circular(999),
               ),
             ),
           ),

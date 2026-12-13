@@ -563,10 +563,13 @@ Treat every submission as hostile input.
 
 ## Flutter engineering rules
 
-- Keep Results as a separate, minimizable right-side overlay panel. Instructions
-  retain their full workspace height; do not dock Results beneath them without
-  explicit owner approval. Preserve results when minimizing/reopening and keep
-  AI tutoring off by default.
+- Keep Results as a separate, minimizable right-side panel. From 1400 px wide
+  it is a full-height, resizable column at the far right that can pop out as
+  its own movable, resizable window (owner-approved 2026-12-13); narrower
+  screens keep the slide-in overlay. Instructions retain their full workspace
+  height; do not dock Results beneath them without explicit owner approval.
+  Preserve results when minimizing/reopening and keep AI tutoring off by
+  default.
 - A collapsible, resizable terminal under the code editor (owner-approved
   2026-10-14) shows each run's printed output, the error with the student's
   own line, and a test summary, like the VS Code terminal. It adds to the
