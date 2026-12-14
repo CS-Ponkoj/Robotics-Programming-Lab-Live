@@ -1,7 +1,7 @@
 {
   "id": 7,
   "stable_id": "ros2-wall-stop",
-  "version": 5,
+  "version": 6,
   "data_schema_version": 1,
   "title": "Assignment 7: Stop Before the Wall with ROS 2",
   "description": "Write a complete ROS 2 node in build_node() that drives forward and stops before a wall, using the readings straight ahead in a 270-degree scan.",

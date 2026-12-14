@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Callable, Iterable
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from analytics_service import participant_label, student_analytics_payload
@@ -26,6 +26,7 @@ from models import (
     AssignmentActivity,
     AuditEvent,
     AuthSession,
+    HintDisplay,
     HintInteraction,
     LearningEvent,
     PageFeedback,
@@ -461,6 +462,19 @@ def _ai_questions_and_hints(ctx: _Context):
     )
     if ctx.filters.assignment_id is not None:
         query = query.where(Submission.assignment_id == ctx.filters.assignment_id)
+    # Display confirmations per hint: how often and when the card was first
+    # on screen. One grouped query, not one per hint.
+    shown = {
+        hint_id: (count, first)
+        for hint_id, count, first in ctx.session.execute(
+            select(HintDisplay.hint_interaction_id, func.count(),
+                   func.min(HintDisplay.displayed_at))
+            .join(HintInteraction, HintInteraction.id == HintDisplay.hint_interaction_id)
+            .join(Submission, Submission.id == HintInteraction.submission_id)
+            .where(Submission.user_id.in_(ctx.user_ids))
+            .group_by(HintDisplay.hint_interaction_id)
+        ).all()
+    }
     for interaction, submission in ctx.session.execute(
         query.order_by(HintInteraction.created_at)
     ).all():
@@ -470,6 +484,9 @@ def _ai_questions_and_hints(ctx: _Context):
             continue
         feedback = interaction.feedback or {}
         kind = feedback.get("interaction_type")
+        display_count, first_shown = shown.get(interaction.id, (0, None))
+        displayed_level = feedback.get("displayed_level")
+        # Never the stored model input or raw reply: they contain student code.
         yield {
             "participant_code": ctx.code(submission.user_id),
             "feedback_mode": submission.feedback_mode or "",
@@ -491,6 +508,19 @@ def _ai_questions_and_hints(ctx: _Context):
             "prompt_sha256": str(feedback.get("prompt_sha256") or ""),
             "fallback_reason": str(feedback.get("fallback_reason") or ""),
             "fallback_detail": str(feedback.get("fallback_detail") or ""),
+            "hint_id": interaction.id,
+            "requested_level": feedback.get("requested_level", ""),
+            "displayed_level": "" if displayed_level is None else displayed_level,
+            "levels_match": (
+                "" if displayed_level is None
+                else "yes" if displayed_level == feedback.get("requested_level") else "no"
+            ),
+            "hint_policy_version": str(feedback.get("hint_policy_version") or ""),
+            "previous_hint_ids": "; ".join(feedback.get("previous_hint_ids") or []),
+            "requested_at": str(feedback.get("requested_at") or ""),
+            "responded_at": str(feedback.get("responded_at") or ""),
+            "display_count": display_count,
+            "first_displayed_at": iso_utc(first_shown) if first_shown else "",
         }
 
 
@@ -768,6 +798,16 @@ TABLES: tuple[Table, ...] = (
                   "For built-in answers: ai_switch_off, ai_policy, no_server_key, protected_request, "
                   "ai_answer_rejected (a safety check refused the AI answer) or provider_error. Recorded from 2026-11-25."),
            Column("fallback_detail", "Built-in detail", "The policy message or error type behind the fallback."),
+           Column("hint_id", "Hint ID", "Stable id of this hint or answer; previous_hint_ids refer to it. From 2026-12-13."),
+           Column("requested_level", "Level asked for", "Hint level the student asked for. From 2026-12-13."),
+           Column("displayed_level", "Level shown", "Hint level of the card the student was given. From 2026-12-13."),
+           Column("levels_match", "Levels match", "yes when the level shown equals the level asked for; no is an exception to review."),
+           Column("hint_policy_version", "Hint policy version", "Version of the four-level hint and leakage policy. From 2026-12-13."),
+           Column("previous_hint_ids", "Earlier hints", "Hint IDs of this run given before this one (sent to the AI as context)."),
+           Column("requested_at", "Asked at", "When the request reached the server (UTC). From 2026-12-13."),
+           Column("responded_at", "Answered at", "When the server finished the answer (UTC). From 2026-12-13."),
+           Column("display_count", "Times shown", "Display confirmations from the app: each time the card was on screen, including reopening Results."),
+           Column("first_displayed_at", "First shown", "First display confirmation (UTC); empty if the app never confirmed it."),
            _V, _AID,
            Column("attempt_id", "Attempt", "The attempt the hint or question belongs to.")),
           "asked_at", _ai_questions_and_hints, has_assignment=True),

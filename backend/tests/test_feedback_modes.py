@@ -273,7 +273,7 @@ def test_traditional_counts_have_no_check_order_and_no_check_labels(app_client, 
 def test_hints_follow_the_accounts_current_mode(app_client, accounts):
     _, client = app_client
     result = run_starter(client, accounts["ai"])
-    request = {"submission_id": result["submission_id"], "hint_level": 2}
+    request = {"submission_id": result["submission_id"], "hint_level": 1}
     assert client.post(
         "/assignments/1/hint", headers=bearer(accounts["ai"]), json=request
     ).status_code == 200

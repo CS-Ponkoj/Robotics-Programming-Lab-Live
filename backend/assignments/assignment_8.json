@@ -1,7 +1,7 @@
 {
   "id": 8,
   "stable_id": "ros2-turn-open-side",
-  "version": 3,
+  "version": 4,
   "data_schema_version": 1,
   "title": "Assignment 8: Turn Toward the Open Side with ROS 2",
   "description": "Use the four obstacle distances on /flbr to drive straight when the way is clear, and otherwise stop and turn toward the side with more space.",

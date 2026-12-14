@@ -174,6 +174,10 @@ def test_built_in_hints_follow_the_ladder_for_the_first_failed_check():
     for level in range(1, 5):
         feedback = TutorService._fallback(assignment_7(), submission, level)
         assert feedback.hint == ladder.levels[level - 1]
-        assert feedback.diagnosis == ladder.diagnosis
+        # The card stays within its level: the diagnosis waits for level 3.
+        if level >= 3:
+            assert feedback.diagnosis == ladder.diagnosis
+        else:
+            assert feedback.diagnosis.startswith('The check "')
         assert "0.50 m/s" in feedback.debugging_steps[0]
         assert feedback.misconception == ""

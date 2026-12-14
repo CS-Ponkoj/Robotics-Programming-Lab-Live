@@ -531,6 +531,13 @@ Treat every submission as hostile input.
 - Never send hidden tests, official solutions, secrets, unrelated student data,
   or raw research exports.
 - Prompts must prohibit solution disclosure and hidden-test inference.
+- Hints have four levels per run, asked for in order (owner-approved
+  2026-12-13): orientation, conceptual, diagnostic, and corrective. Level 4
+  gives a repair strategy and a way to test it. No level, built-in or AI,
+  may give a directly reproducible repair, in code or in words. The server
+  check in `tutor.py` refuses such AI answers at every level. The AI receives
+  the run's earlier hints (`previous_hints`), and the exact model input is
+  kept in the database only, never exported.
 - Apply timeouts, quotas, and a deterministic built-in-hint fallback.
 - Clearly label AI-generated feedback in the UI.
 - Ground execution claims in the recorded grader evidence. Successful execution

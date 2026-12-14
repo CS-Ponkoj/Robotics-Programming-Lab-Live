@@ -314,6 +314,28 @@ Future<Map<String, dynamic>> fetchProgressiveHint(
   throw Exception('Could not load the next hint.');
 }
 
+/// Tells the server a hint card was on screen (study research record).
+///
+/// Sent every time the card is shown, including after Results is reopened.
+/// Demo hints have no id and are never sent. A failed confirmation never
+/// affects the hint the student sees.
+Future<void> confirmHintDisplay(String hintId) async {
+  if (hintId.isEmpty) {
+    return;
+  }
+  try {
+    await http
+        .post(
+          Uri.parse(
+              '$apiBaseUrl/hints/${Uri.encodeComponent(hintId)}/displayed'),
+          headers: AuthApi.authorizedHeaders(),
+        )
+        .timeout(_requestTimeout);
+  } on Object {
+    // The display record is best effort; the hint stays on screen.
+  }
+}
+
 Future<Map<String, dynamic>> askTutorQuestion(
   int assignmentId,
   String submissionId,

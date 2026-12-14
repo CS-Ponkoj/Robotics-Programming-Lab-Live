@@ -153,7 +153,7 @@ def test_submission_hint_solution_and_ai_status_are_recorded(research_client):
     hint = research_client.post(
         "/assignments/1/hint",
         headers=_bearer(student),
-        json={"submission_id": submission_id, "hint_level": 2},
+        json={"submission_id": submission_id, "hint_level": 1},
     )
     assert hint.status_code == 200
     question_text = "Why does the first calculation fail?"
@@ -204,7 +204,7 @@ def test_submission_hint_solution_and_ai_status_are_recorded(research_client):
         assert set(by_type) == {"progressive_hint", "student_question"}
         assert by_type["student_question"].feedback["student_question"] == question_text
         assert "student_question" not in by_type["progressive_hint"].feedback
-        assert all(item.data_schema_version == 2 for item in interactions)
+        assert all(item.data_schema_version == 3 for item in interactions)
     assert mine["attempts"][0]["data_schema_version"] == 1
     assert mine["attempts"][0]["execution_status"] in {
         "completed",

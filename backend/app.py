@@ -52,7 +52,6 @@ from auth_service import (
 from config import Settings, get_settings
 from code_formatting import CodeFormattingError, format_python_code
 from data_contracts import (
-    HINT_INTERACTION_SCHEMA_VERSION,
     classify_execution_status,
     normalize_event_data,
 )
@@ -137,6 +136,13 @@ from analytics_service import (
     paginated_attempts,
 )
 from tutor import TutorService
+from hint_records import (
+    confirm_display,
+    earlier_hints,
+    model_history,
+    next_level_error,
+    record_hint,
+)
 from ai_policy import ai_access, approved_assignments
 from feedback_modes import (
     NO_HINTS_MESSAGE,
@@ -2277,6 +2283,13 @@ def create_app(
             and allows_hints(feedback_mode_for(user, demo=demo), demo=demo)
         ):
             raise HTTPException(403, NO_HINTS_MESSAGE)
+        requested_at = utc_now()
+        # Demo hints keep no rows, so a demo has no history to order by.
+        previous = [] if demo else earlier_hints(session, submission.id)
+        order_error = "" if demo else next_level_error(
+            previous, body.hint_level, assignment)
+        if order_error:
+            raise HTTPException(409, order_error)
         access = ai_access(
             request.app.state.settings, session, assignment, user,
             demo=is_ephemeral_demo(request, user),
@@ -2288,20 +2301,21 @@ def create_app(
             hint_level=body.hint_level,
             use_ai_tutor=bool(access and access.allowed),
             ai_unavailable_message=access.message if access else "",
+            previous_hints=model_history(previous),
         )
-        if not is_ephemeral_demo(request, user):
-            stored_feedback = feedback.model_dump()
-            stored_feedback["interaction_type"] = "progressive_hint"
-            stored_feedback.update(tutor.provenance(assignment, feedback))
-            session.add(
-                HintInteraction(
-                    submission_id=submission.id,
-                    hint_level=body.hint_level,
-                    feedback=stored_feedback,
-                    data_schema_version=HINT_INTERACTION_SCHEMA_VERSION,
-                )
+        if not demo:
+            row = record_hint(
+                session,
+                submission=submission,
+                assignment=assignment,
+                tutor=tutor,
+                feedback=feedback,
+                requested_level=body.hint_level,
+                interaction_type="progressive_hint",
+                previous=previous,
+                requested_at=requested_at,
             )
-            session.commit()
+            feedback = feedback.model_copy(update={"hint_id": row.id})
         study_session = get_user_study_session(
             session, submission.study_session_id, user
         )
@@ -2350,9 +2364,12 @@ def create_app(
         ):
             raise HTTPException(403, NO_TUTOR_MESSAGE)
 
+        requested_at = utc_now()
+        demo = is_ephemeral_demo(request, user)
+        previous = [] if demo else earlier_hints(session, submission.id)
         access = ai_access(
             request.app.state.settings, session, assignment, user,
-            demo=is_ephemeral_demo(request, user),
+            demo=demo,
         )
         tutor = TutorService(request.app.state.settings)
         feedback = tutor.feedback(
@@ -2362,23 +2379,22 @@ def create_app(
             student_question=body.question,
             use_ai_tutor=access.allowed,
             ai_unavailable_message=access.message,
+            previous_hints=model_history(previous),
         )
-        if not is_ephemeral_demo(request, user):
-            stored_feedback = feedback.model_dump()
-            stored_feedback["interaction_type"] = "student_question"
-            # Owner decision (2026-11-24): keep the student's own question so
-            # instructors can review it beside the answer it received.
-            stored_feedback["student_question"] = body.question
-            stored_feedback.update(tutor.provenance(assignment, feedback))
-            session.add(
-                HintInteraction(
-                    submission_id=submission.id,
-                    hint_level=body.hint_level,
-                    feedback=stored_feedback,
-                    data_schema_version=HINT_INTERACTION_SCHEMA_VERSION,
-                )
+        if not demo:
+            row = record_hint(
+                session,
+                submission=submission,
+                assignment=assignment,
+                tutor=tutor,
+                feedback=feedback,
+                requested_level=body.hint_level,
+                interaction_type="student_question",
+                previous=previous,
+                requested_at=requested_at,
+                student_question=body.question,
             )
-            session.commit()
+            feedback = feedback.model_copy(update={"hint_id": row.id})
 
         study_session = get_user_study_session(
             session, submission.study_session_id, user
@@ -2400,6 +2416,31 @@ def create_app(
                 },
             )
         return feedback
+
+    @application.post("/hints/{hint_id}/displayed", status_code=204)
+    def confirm_hint_displayed(
+        hint_id: str,
+        request: Request,
+        session: Session = Depends(session_dependency),
+        user: User = Depends(current_user),
+    ):
+        """The app confirms a hint card was on screen (study RQ4c)."""
+        enforce_rate_limit(
+            request,
+            user,
+            bucket="hint_display",
+            requests_per_minute=request.app.state.settings.tutor_requests_per_minute * 4,
+        )
+        if is_ephemeral_demo(request, user):
+            # Demo hints are memory-only and have no record to confirm.
+            return Response(status_code=204)
+        hint = session.get(HintInteraction, hint_id) if len(hint_id) <= 36 else None
+        submission = session.get(Submission, hint.submission_id) if hint else None
+        # Only the student who received the hint can confirm it.
+        if submission is None or submission.student_id != user.login_id:
+            raise HTTPException(404, "Hint not found.")
+        confirm_display(session, hint, user.id)
+        return Response(status_code=204)
 
     @application.post("/assignments/{assignment_id}/solution")
     def reveal_solution(

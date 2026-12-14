@@ -26,7 +26,7 @@ from pydantic import (
 CURRENT_DATA_SCHEMA_VERSION = 1
 # Hint and tutor records: version 2 adds interaction_type to every row and the
 # student's own question text to student_question rows.
-HINT_INTERACTION_SCHEMA_VERSION = 2
+HINT_INTERACTION_SCHEMA_VERSION = 3
 
 NonEmptyText = Annotated[str, Field(min_length=1, max_length=500)]
 

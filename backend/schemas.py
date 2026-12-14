@@ -127,6 +127,9 @@ class TutorFeedback(BaseModel):
     next_action: str = ""
     solution_revealed: bool = False
     source: Literal["openai", "fallback"] = "fallback"
+    # The stored hint record, so the app can confirm the card was displayed.
+    # Empty for demo sessions, which keep no records.
+    hint_id: str = ""
 
 
 class TutorGeneratedContent(BaseModel):

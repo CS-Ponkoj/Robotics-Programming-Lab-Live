@@ -142,13 +142,28 @@ def _ai_feedback(output, level, question=''):
     {'debugging_steps': ['Use > instead of < in the check.']},
 ])
 def test_early_hints_must_not_prescribe_the_fix(fix):
-    for level in (1, 2):
+    # A copyable repair is refused at every level, L4 included (2026-12-13).
+    for level in (1, 2, 3, 4):
         question = 'Why?' if 'answer' in fix else ''
         feedback, _ = _ai_feedback(_ai_output(**fix), level, question)
         assert feedback.source == 'fallback'
-    # From level 3 the hint may name the exact change in words.
-    feedback, _ = _ai_feedback(_ai_output(**fix), 3, 'Why?' if 'answer' in fix else '')
-    assert feedback.source == 'openai'
+
+
+def test_the_prompt_defines_the_level_4_boundary():
+    _, captured = _ai_feedback(_ai_output(), 4)
+    prompt = captured['instructions']
+    for rule in (
+        'Level 1 (orientation)', 'Level 2 (conceptual)', 'Level 3 (diagnostic)',
+        'Provide a repair strategy and a way to test it. Leave the specific '
+        'implementation decision to the student. Never provide an exact replacement '
+        'expression, operator, value, branch assignment, or directly reproducible '
+        'repair, including in natural language.',
+        'At every level, never give the repair itself',
+        'Repeating a rule the instructions already state is allowed',
+        'never supply the last missing step',
+        'the whole card must stay within the requested level',
+    ):
+        assert rule in prompt
 
 
 def test_describing_a_swapped_condition_is_not_a_prescription():
@@ -243,7 +258,7 @@ def test_openai_client_uses_bounded_timeout_and_no_retries(monkeypatch):
     assert "source of truth for execution claims" in request["instructions"]
     assert "Diagnostic print statements are allowed" in request["instructions"]
     assert "numeric return values may be ints" in request["instructions"]
-    assert "first relevant issue" in request["instructions"]
+    assert "point to one issue and ask where to look" in request["instructions"]
     assert "returned values through wrappers" in request["instructions"]
     assert "instructions_html" in json.loads(request["input"])["assignment"]
 

@@ -23,6 +23,7 @@ CODE_STYLE = "code_style"
 _GROUPS: dict[tuple[str, int], dict[str, tuple[str, ...]]] = {
     # Assignment 7 v5 "Stop Before the Wall": the grader's gate tests are
     # setup and its pass tests are behavior (owner decision 2026-11-24: all 9).
+    # v6 changed only hint wording (2026-12-13), so it shares these groups.
     ("ros2-wall-stop", 5): {
         SETUP: (
             "imports-allowed", "build-node-defined", "package-build",
@@ -39,7 +40,7 @@ _GROUPS: dict[tuple[str, int], dict[str, tuple[str, ...]]] = {
             "no-unused-imports",
         ),
     },
-    # Assignment 8 v3 "Turn Toward the Open Side".
+    # Assignment 8 v3 "Turn Toward the Open Side"; v4 changed only hint wording.
     ("ros2-turn-open-side", 3): {
         SETUP: ("package-build", "node-start", "flbr-response", "cmd-vel-topic"),
         BEHAVIOR: (
@@ -50,6 +51,9 @@ _GROUPS: dict[tuple[str, int], dict[str, tuple[str, ...]]] = {
         CODE_STYLE: ("imports-allowed", "no-blocking", "main-unchanged"),
     },
 }
+
+_GROUPS[("ros2-wall-stop", 6)] = _GROUPS[("ros2-wall-stop", 5)]
+_GROUPS[("ros2-turn-open-side", 4)] = _GROUPS[("ros2-turn-open-side", 3)]
 
 _LOOKUP: dict[tuple[str, int], dict[str, str]] = {
     key: {test_id: group for group, ids in groups.items() for test_id in ids}

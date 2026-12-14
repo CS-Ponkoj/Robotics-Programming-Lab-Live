@@ -40,7 +40,11 @@ _UNDEFINED_NAME_CLAIM = re.compile(
 
 # Raise whenever the tutor instructions or the request shape change, so each
 # stored AI answer can be traced to the exact prompt (study RQ1-RQ3).
-TUTOR_PROMPT_VERSION = "2026-11-24.1"
+TUTOR_PROMPT_VERSION = "2026-12-13.1"
+# The four-level hint boundaries every hint follows, AI or built-in
+# (owner decision 2026-12-13, study RQ2 and RQ4c): L1 orientation, L2 rule,
+# L3 diagnosis, L4 a repair strategy and a test that leave a decision open.
+HINT_POLICY_VERSION = "2026-12-13.1"
 
 _REASONING_MODEL_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
 
@@ -52,6 +56,29 @@ _PRESCRIBED_FIX = re.compile(
     r"(?:swap|swapping|reverse|reversing|flip|flipping|invert|inverting)\b[^.!?\n]{0,40}"
     r"\b(?:logic|conditions?|comparisons?|operators?|branch(?:es)?|checks?)\b|"
     r"\buse\s+[<>]=?\s+instead\b",
+    re.IGNORECASE,
+)
+
+# A directly reproducible repair, refused at every level, L4 included:
+# "replace >= with <=", "change it to less-than", "use x <= y as the
+# condition", "put the minus in the second branch", "set angular.z to
+# +self.turn_speed", "swap the two turn signs", "make it strict". A dot
+# inside a name (self.turn_speed) does not end the sentence.
+_DIRECT_REPAIR = re.compile(
+    r"\b(?:swap|swapping|reverse|reversing|flip|flipping|invert|inverting|switch)\b"
+    r"(?:[^.!?\n]|\.(?=\w)){0,40}\b(?:logic|conditions?|comparisons?|operators?|branch(?:es)?|"
+    r"checks?|signs?|directions?|turns?|speeds?|minus)\b|"
+    r"\breplac(?:e|es|ed|ing)\b(?:[^.!?\n]|\.(?=\w)){0,60}\bwith\b|"
+    r"\bchang(?:e|es|ed|ing)\b(?:[^.!?\n]|\.(?=\w)){0,50}\b(?:to|into)\s+(?:[<>]=?|==|!=|"
+    r"less|greater|positive|negative|plus|minus|[+-]|self\.|-?\d)|"
+    r"\b(?:use|write|make|put|set)\b(?:[^.!?\n]|\.(?=\w)){0,40}[\w.)\]]\s*(?:<=|>=|==|!=|<|>)\s*[-\w.]|"
+    r"\b(?:use|put|set|publish|give|assign)\b(?:[^.!?\n]|\.(?=\w)){0,40}\b(?:in|for)\s+(?:the|your)\s+"
+    r"(?:first|second|left|right|other|else|blocked|clear)\b(?:[\s-]+\w+)?\s+branch\b|"
+    r"\bset\b(?:[^.!?\n]|\.(?=\w)){0,30}\bto\s+[-+]\s*\w|"
+    r"\b(?:remove|drop|delete|add|move)\b(?:[^.!?\n]|\.(?=\w)){0,25}\b(?:minus|negative sign|minus sign)\b|"
+    r"\bmake\b(?:[^.!?\n]|\.(?=\w)){0,40}\bstrict(?:ly)?\b|"
+    r"`[^`\n]*(?:<=|>=|==|!=|<|>|=)[^`\n]*`|"
+    r"\bif\s+[\w.\[\]()]+\s*(?:<=|>=|==|!=|<|>)\s*[-\w.]+\s*:",
     re.IGNORECASE,
 )
 
@@ -101,11 +128,28 @@ _CORE_RULES = (
     "the issue lives, and connect it to the observed behaviour with the concrete "
     "values from the check messages. Never repeat built_in_feedback sentences, "
     "and be no more specific than it about the fix. "
-    "Level 1: discuss only the first relevant issue, not a repair checklist; say "
-    "where to look and why, as a question, with at most two inspection steps. "
-    "Level 2: explain the concept the code gets wrong. Level 3: say exactly "
-    "which line or comparison is wrong and what it does now. Level 4: describe "
-    "the change in words. Below level 4, never state the corrected condition, "
+    "Every field you return is shown together as one card, and the whole card "
+    "must stay within the requested level. "
+    "Level 1 (orientation): point to one issue and ask where to look; leave the "
+    "cause open, as a question, with at most two inspection steps. "
+    "Level 2 (conceptual): explain the relevant rule or relationship; leave its "
+    "application to the student. "
+    "Level 3 (diagnostic): say what the code does now and why that conflicts "
+    "with the task, only when the evidence supports it; leave the correction open. "
+    "Level 4 (corrective), for the first failing check only: Provide a repair "
+    "strategy and a way to test it. Leave the specific implementation decision "
+    "to the student. Never provide an exact replacement expression, operator, "
+    "value, branch assignment, or directly reproducible repair, including in "
+    "natural language. "
+    "At every level, never give the repair itself: no code or pseudocode, no "
+    "exact replacement expression, operator, sign, value or branch assignment, "
+    "and no words the student could copy or translate directly into the repair, "
+    "such as replace this with that, swap the signs, or flip the comparison. "
+    "Repeating a rule the instructions already state is allowed. "
+    "previous_hints lists what this student was already shown for this run. Do "
+    "not repeat them, and never supply the last missing step that, together "
+    "with them, completes the repair. "
+    "Below level 4, never state the corrected condition, "
     "operator, value, or branch order, and never tell the student to swap, "
     "reverse, or flip something; let them decide the change. A conceptual "
     "explanation is allowed; a complete algorithm checklist is not a gradual hint. "
@@ -197,8 +241,13 @@ class TutorService:
         student_question: str = "",
         use_ai_tutor: bool = True,
         ai_unavailable_message: str = "",
+        previous_hints: list[dict[str, Any]] | None = None,
     ) -> TutorFeedback:
         normalized_question = student_question.strip()
+        # The exact request the model received and its raw reply, kept with
+        # the hint record for research review (RQ4c); empty without an AI call.
+        self.last_model_input: dict[str, Any] | None = None
+        self.last_model_output = ""
         fallback = self._fallback(
             assignment,
             submission,
@@ -237,39 +286,45 @@ class TutorService:
                 timeout=self.settings.openai_timeout_seconds,
                 max_retries=self.settings.openai_max_retries,
             )
+            model_input = {
+                "assignment": {
+                    "id": assignment.stable_id,
+                    "version": assignment.version,
+                    "display_name": self._display_name(assignment),
+                    "title": self._student_facing(assignment.title, assignment),
+                    "description": self._student_facing(
+                        assignment.description, assignment
+                    ),
+                    "instructions_html": self._student_facing(
+                        assignment.assignment_html, assignment
+                    ),
+                    "learning_objectives": assignment.learning_objectives,
+                    "common_misconceptions": assignment.misconceptions,
+                    "tutoring_rules": assignment.tutoring_rules,
+                },
+                "student_code": submission.code,
+                "code_observations": self._code_observations(submission.code),
+                "visible_evidence": self._visible_evidence(submission.evidence),
+                "hint_level": hint_level,
+                "built_in_feedback": {
+                    "diagnosis": fallback.diagnosis,
+                    "hint": fallback.hint,
+                    "guiding_question": fallback.guiding_question,
+                },
+                "student_question": normalized_question,
+                "previous_hints": list(previous_hints or []),
+            }
+            self.last_model_input = {
+                "model": self.settings.openai_hint_model,
+                "instructions_sha256": hashlib.sha256(
+                    self._instructions(assignment).encode("utf-8")
+                ).hexdigest(),
+                "input": model_input,
+            }
             response = client.responses.create(
                 model=self.settings.openai_hint_model,
                 instructions=self._instructions(assignment),
-
-                input=json.dumps(
-                    {
-                        "assignment": {
-                            "id": assignment.stable_id,
-                            "version": assignment.version,
-                            "display_name": self._display_name(assignment),
-                            "title": self._student_facing(assignment.title, assignment),
-                            "description": self._student_facing(
-                                assignment.description, assignment
-                            ),
-                            "instructions_html": self._student_facing(
-                                assignment.assignment_html, assignment
-                            ),
-                            "learning_objectives": assignment.learning_objectives,
-                            "common_misconceptions": assignment.misconceptions,
-                            "tutoring_rules": assignment.tutoring_rules,
-                        },
-                        "student_code": submission.code,
-                        "code_observations": self._code_observations(submission.code),
-                        "visible_evidence": self._visible_evidence(submission.evidence),
-                        "hint_level": hint_level,
-                        "built_in_feedback": {
-                            "diagnosis": fallback.diagnosis,
-                            "hint": fallback.hint,
-                            "guiding_question": fallback.guiding_question,
-                        },
-                        "student_question": normalized_question,
-                    }
-                ),
+                input=json.dumps(model_input),
                 text={
                     "format": {
                         "type": "json_schema",
@@ -282,6 +337,7 @@ class TutorService:
                 **self._model_options(),
             )
             self.last_model_snapshot = str(getattr(response, "model", "") or "")[:100]
+            self.last_model_output = str(response.output_text or "")[:20000]
             parsed = TutorGeneratedContent.model_validate_json(response.output_text)
             self._enforce_output_policy(parsed)
             self._enforce_evidence_grounding(parsed, submission.evidence or {})
@@ -325,7 +381,12 @@ class TutorService:
                 if isinstance(error, (ValueError, ValidationError))
                 else "provider_error"
             )
-            self.last_fallback_detail = type(error).__name__
+            # A refusal's own message names the rule; it never holds secrets.
+            self.last_fallback_detail = (
+                f"{type(error).__name__}: {error}"
+                if type(error) is ValueError
+                else type(error).__name__
+            )
             return fallback
 
     @staticmethod
@@ -412,15 +473,18 @@ class TutorService:
 
     @staticmethod
     def _enforce_gradual_hint(content: TutorGeneratedContent, hint_level: int) -> None:
-        """Below level 3 a hint points the way; it never prescribes the fix."""
-        if hint_level >= 3:
-            return
+        """No level gives a copyable repair; below level 4 none names the fix.
+
+        Every field is shown on one card, so all of them are checked.
+        """
         text = " ".join([
             content.diagnosis, content.answer, content.hint, content.next_action,
             content.guiding_question, *content.debugging_steps,
         ])
-        if _PRESCRIBED_FIX.search(text):
-            raise ValueError("Tutor prescribed the fix before hint level 3.")
+        if _DIRECT_REPAIR.search(text):
+            raise ValueError("Tutor gave a directly reproducible repair.")
+        if hint_level < 4 and _PRESCRIBED_FIX.search(text):
+            raise ValueError("Tutor prescribed the fix before hint level 4.")
 
     @staticmethod
     def _enforce_evidence_grounding(
@@ -568,8 +632,8 @@ class TutorService:
                 {
                     1: "Read the error: it names the import or call that is not allowed.",
                     2: "The instructions list the only modules controller.py may import.",
-                    3: "Remove that import and the code that uses it, then solve the task with the allowed modules.",
-                    4: "Compare your imports with the starter code and keep only the allowed ones.",
+                    3: "The import the error names is not in the allowed list in the instructions.",
+                    4: "Remove that import and the code that uses it, then solve the task with the allowed modules.",
                 }[level],
                 "Remove what the error names, then run the tests again.",
             )
@@ -720,6 +784,13 @@ class TutorService:
             hint = ladder.levels[min(max(hint_level, 1), len(ladder.levels)) - 1]
             next_action = ladder.next_action
             observed_step = str(failed.get("message", "")).strip()
+            # The whole card is shown at once, so it must not run ahead of the
+            # level: the diagnosis waits for level 3, the next action for 4.
+            if hint_level < 3:
+                label = str(failed.get("label") or "a required check")
+                diagnosis = f'The check "{label}" did not pass.'
+            if hint_level < 4:
+                next_action = "Investigate what this hint points to, then rerun the tests."
         if (
             not ros2
             and failed is not None

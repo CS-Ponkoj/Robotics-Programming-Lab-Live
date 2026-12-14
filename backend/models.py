@@ -167,6 +167,30 @@ class HintInteraction(Base):
     submission: Mapped[Submission] = relationship(back_populates="hints")
 
 
+class HintDisplay(Base):
+    """One confirmation from the app that a hint card was on screen.
+
+    Append-only; a hint shown again (for example after reopening Results)
+    gets another row, so repeat displays stay visible (study RQ4c).
+    """
+
+    __tablename__ = "hint_displays"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid4())
+    )
+    hint_interaction_id: Mapped[str] = mapped_column(
+        ForeignKey("hint_interactions.id"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    displayed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+    data_schema_version: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1"
+    )
+
+
 class User(Base):
     __tablename__ = "users"
 

@@ -18,6 +18,7 @@ EXPECTED_TABLES = {
     "auth_sessions",
     "code_drafts",
     "course_quiz_attempts",
+    "hint_displays",
     "hint_interactions",
     "learning_events",
     "password_reset_tokens",

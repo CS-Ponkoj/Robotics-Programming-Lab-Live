@@ -59,7 +59,7 @@ def _activity(client):
     assert submitted.status_code == 200, submitted.text
     attempt_id = submitted.json()["submission_id"]
     assert client.post("/assignments/1/hint", headers=headers, json={
-        "submission_id": attempt_id, "hint_level": 2}).status_code == 200
+        "submission_id": attempt_id, "hint_level": 1}).status_code == 200
     assert client.post("/assignments/1/tutor", headers=headers, json={
         "submission_id": attempt_id, "question": QUESTION, "hint_level": 1,
     }).status_code == 200

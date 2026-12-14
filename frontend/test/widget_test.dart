@@ -2335,6 +2335,70 @@ void main() {
     expect(find.byKey(const Key('next-hint-button')), findsNothing);
   });
 
+  testWidgets('each shown hint card is confirmed, also after reopening', (
+    WidgetTester tester,
+  ) async {
+    const feedback = UnittestFeedbackDto(
+      id: 7,
+      submissionId: 'run-confirm',
+      testedVals: [],
+      pass: false,
+      unittestFeedback: ['Stop before the wall.'],
+      unittestPassResults: [false],
+      codeExecResult: '',
+      codeOutput: '',
+      execSuccess: true,
+      hint: '',
+      hintsAvailable: true,
+    );
+    final requested = <int>[];
+    final confirmed = <String>[];
+    Widget panel() => MaterialApp(
+          home: Scaffold(
+            body: app.Feedback(
+              data: feedback,
+              hintRequester: (id, submissionId, level, {useAiTutor = false}) async {
+                requested.add(level);
+                return {
+                  'hint': 'Level $level hint.',
+                  'hint_level': level,
+                  'source': 'fallback',
+                  // A demo hint has no id and is never confirmed.
+                  'hint_id': level == 3 ? '' : 'hint-$level',
+                };
+              },
+              hintDisplayConfirmer: (hintId) async => confirmed.add(hintId),
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(panel());
+    await tester.tap(find.byKey(const Key('get-hint-button')));
+    await tester.pumpAndSettle();
+    expect(requested, [1]);
+    expect(confirmed, ['hint-1']);
+
+    await tester.tap(find.byKey(const Key('next-hint-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('next-hint-button')));
+    await tester.pumpAndSettle();
+    expect(requested, [1, 2, 3]);
+    expect(confirmed, ['hint-1', 'hint-2']);
+
+    await tester.tap(find.byKey(const Key('next-hint-button')));
+    await tester.pumpAndSettle();
+    expect(requested, [1, 2, 3, 4]);
+    expect(confirmed, ['hint-1', 'hint-2', 'hint-4']);
+    expect(find.text('Maximum guidance reached'), findsOneWidget);
+
+    // Closing and reopening Results shows the same card again.
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(panel());
+    await tester.pumpAndSettle();
+    expect(find.text('Level 4 hint.'), findsOneWidget);
+    expect(confirmed, ['hint-1', 'hint-2', 'hint-4', 'hint-4']);
+  });
+
   testWidgets('a mode without hints offers no hint button', (
     WidgetTester tester,
   ) async {

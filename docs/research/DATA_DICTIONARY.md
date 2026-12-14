@@ -368,6 +368,28 @@ not create persistent hint rows.
 |---|---|
 | 1 (until 2026-11-23) | `interaction_type` only on `student_question` rows; the question text was not stored |
 | 2 (from 2026-11-24) | `interaction_type` on every row: `run_hint` (automatic hint after a run; no new rows from 2026-11-25), `progressive_hint` (Hint button), or `student_question` (Ask the tutor). `student_question` rows also keep `student_question`, the exact text the student typed (3-500 characters), by owner decision so instructors can review it beside the answer shown. From 2026-11-25 every new row also stores `ai_model` (the configured model, such as a fine-tuned model ID), `ai_model_snapshot` (the model version the provider reported), `prompt_version` (`tutor.TUTOR_PROMPT_VERSION`), and `prompt_sha256` (first 16 hex characters of the SHA-256 of the tutor instructions); all four are empty for built-in answers. They are server-only and never sent to students. Built-in answers also store `fallback_reason` (`ai_switch_off`, `ai_policy`, `no_server_key`, `protected_request`, `ai_answer_rejected` when a safety check refused the generated answer, or `provider_error`) and `fallback_detail` (the policy message or error type), from 2026-11-25 |
+| 3 (from 2026-12-13) | Four-level hint policy: L1 orientation, L2 conceptual, L3 diagnostic, L4 corrective (a repair strategy and a way to test it, never a directly reproducible repair). Every new row also stores `requested_level`, `displayed_level`, `hint_policy_version` (`tutor.HINT_POLICY_VERSION`), `previous_hint_ids` (the ids of this run's earlier hints and answers, oldest first), `requested_at` and `responded_at` (UTC ISO times). When the AI was called, including answers a safety check refused, it stores `model_input` (`model`, `instructions_sha256` of the full instructions, and `input`: the exact JSON sent, which includes the student's code and `previous_hints`) and `model_output_raw` (the provider's raw reply, at most 20,000 characters); both are null or empty when the AI was not called. A refused answer's `fallback_detail` names the check that refused it. `model_input` and `model_output_raw` stay in the database and are never exported, because they contain student code. |
+
+Hint Button requests go up one level at a time per run: a request above the
+highest level already given plus one is refused with 409 and stores nothing.
+Asking again at a level already reached is allowed. A new run starts at level
+1. Demo sessions keep no hint history and are not checked.
+
+### `hint_displays` (from 2026-12-13)
+
+Append-only confirmations that a hint card was actually on screen (study
+RQ4c). The app sends `POST /hints/{hint_id}/displayed` after the frame that
+shows a hint or tutor answer, and again each time the card is shown after
+Results is reopened. Only the student who owns the hint can confirm it; demo
+sessions store nothing; at most 50 confirmations are kept per hint.
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique confirmation identifier |
+| `hint_interaction_id` | The `hint_interactions` row shown |
+| `user_id` | Student account that saw it |
+| `displayed_at` | UTC time the server received the confirmation |
+| `data_schema_version` | Record contract version (1) |
 
 Questions typed before 2026-11-24 were never stored and cannot be recovered;
 only their length is in the `hint_requested` event. The question text is free
@@ -441,7 +463,8 @@ Study measures (2026-11-25):
 - Check results carry `check_group`: `setup`, `behavior`, or `code_style`,
   from the server-only research list `backend/study_checks.py`, keyed by
   stable assignment ID and version (Assignment 7 v5: 5 setup, 9 behavior, 7
-  code style; Assignment 8 v3: 4, 7, 3). It never changes grading. Other
+  code style; Assignment 8 v3: 4, 7, 3; Assignment 7 v6 and Assignment 8 v4,
+  which changed only hint text, use the same groups). It never changes grading. Other
   assignments and unmapped versions have an empty group.
 - Attempts carry `behavior_checks_passed`, `behavior_checks_total`, and
   `full_behavior_pass` (the run executed and every behavior check passed).
@@ -452,7 +475,11 @@ Study measures (2026-11-25):
   cap in analysis.
 - The AI questions and hints table carries `ai_model`, `ai_model_snapshot`,
   `prompt_version`, and `prompt_sha256` (empty for built-in answers and rows
-  before 2026-11-25).
+  before 2026-11-25). From 2026-12-13 it adds `hint_id`, `requested_level`,
+  `displayed_level`, `levels_match` (`no` is an exception to review),
+  `hint_policy_version`, `previous_hint_ids`, `requested_at`, `responded_at`,
+  `display_count`, and `first_displayed_at` (empty on older rows). It never
+  includes the stored model input or raw model reply.
 - NASA-TLX workload lists `workload_surveys` rows with the six ratings,
   `raw_tlx`, and `answered`.
 

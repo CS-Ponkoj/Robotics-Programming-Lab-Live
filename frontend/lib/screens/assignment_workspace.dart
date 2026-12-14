@@ -4867,6 +4867,16 @@ typedef TutorQuestionRequester = Future<Map<String, dynamic>> Function(
   int hintLevel,
 );
 
+typedef HintRequester = Future<Map<String, dynamic>> Function(
+  int assignmentId,
+  String submissionId,
+  int hintLevel, {
+  bool useAiTutor,
+});
+
+/// Reports that a hint card (by its server hint id) was on screen.
+typedef HintDisplayConfirmer = Future<void> Function(String hintId);
+
 /// Asks for the workload survey when the student is done with the assignment.
 class _FinishedCard extends StatelessWidget {
   const _FinishedCard({required this.onFinished});
@@ -4918,6 +4928,8 @@ class Feedback extends StatefulWidget {
     required this.data,
     this.aiTutorEnabled = false,
     this.tutorQuestionRequester,
+    this.hintRequester,
+    this.hintDisplayConfirmer,
     this.onWatchInSimulation,
     this.previousScore,
     this.errorLine,
@@ -4948,6 +4960,8 @@ class Feedback extends StatefulWidget {
   final UnittestFeedbackDto data;
   final bool aiTutorEnabled;
   final TutorQuestionRequester? tutorQuestionRequester;
+  final HintRequester? hintRequester;
+  final HintDisplayConfirmer? hintDisplayConfirmer;
 
   /// Opens the replay at the moment that shows a failed check's cause.
   final ValueChanged<String>? onWatchInSimulation;
@@ -5168,6 +5182,9 @@ class _FeedbackState extends State<Feedback> {
               allowQuestions: tutorAvailable,
               useAiTutor: aiTutorEnabled,
               questionRequester: tutorQuestionRequester ?? askTutorQuestion,
+              hintRequester: widget.hintRequester ?? fetchProgressiveHint,
+              displayConfirmer:
+                  widget.hintDisplayConfirmer ?? confirmHintDisplay,
             ),
           ],
           if (!resultsOnly) ...[
@@ -6242,12 +6259,16 @@ class _TutorHintPanel extends StatefulWidget {
     required this.allowQuestions,
     required this.useAiTutor,
     required this.questionRequester,
+    required this.hintRequester,
+    required this.displayConfirmer,
   });
 
   final UnittestFeedbackDto data;
   final bool allowQuestions;
   final bool useAiTutor;
   final TutorQuestionRequester questionRequester;
+  final HintRequester hintRequester;
+  final HintDisplayConfirmer displayConfirmer;
 
   @override
   State<_TutorHintPanel> createState() => _TutorHintPanelState();
@@ -6263,6 +6284,8 @@ typedef _HintMemory = ({
   Map<String, dynamic>? details,
   Map<String, dynamic>? answer,
   String question,
+  String hintId,
+  String answerId,
 });
 
 final Map<String, _HintMemory> _hintMemory = {};
@@ -6279,11 +6302,24 @@ class _TutorHintPanelState extends State<_TutorHintPanel> {
   Map<String, dynamic>? _details;
   String? _error;
   String? _questionError;
+  // Server ids of the hint card and answer card on screen ('' for demo).
+  String _hintId = '';
+  String _answerId = '';
 
   @override
   void initState() {
     super.initState();
     _reset();
+  }
+
+  /// Records, after the frame that shows it, that a card was on screen.
+  void _confirmShown(String id) {
+    if (id.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.displayConfirmer(id);
+      }
+    });
   }
 
   @override
@@ -6314,6 +6350,8 @@ class _TutorHintPanelState extends State<_TutorHintPanel> {
       details: _details,
       answer: _answer,
       question: _questionController.text,
+      hintId: _hintId,
+      answerId: _answerId,
     );
     // Only recent runs are worth keeping.
     while (_hintMemory.length > 20) {
@@ -6330,10 +6368,15 @@ class _TutorHintPanelState extends State<_TutorHintPanel> {
       _details = kept.details;
       _answer = kept.answer;
       _questionController.text = kept.question;
+      _hintId = kept.hintId;
+      _answerId = kept.answerId;
       _loading = false;
       _asking = false;
       _error = null;
       _questionError = null;
+      // Reopening Results shows the same cards again: a repeat display.
+      _confirmShown(_hintId);
+      _confirmShown(_answerId);
       return;
     }
     _hint = widget.data.hint;
@@ -6350,6 +6393,8 @@ class _TutorHintPanelState extends State<_TutorHintPanel> {
         : Map<String, dynamic>.from(widget.data.tutorFeedback);
     _error = null;
     _questionError = null;
+    _hintId = '';
+    _answerId = '';
     _questionController.clear();
   }
 
@@ -6381,8 +6426,10 @@ class _TutorHintPanelState extends State<_TutorHintPanel> {
       }
       setState(() {
         _answer = response;
+        _answerId = response['hint_id']?.toString() ?? '';
         _asking = false;
       });
+      _confirmShown(_answerId);
     } on Object {
       if (mounted) {
         setState(() {
@@ -6403,7 +6450,7 @@ class _TutorHintPanelState extends State<_TutorHintPanel> {
       _error = null;
     });
     try {
-      final feedback = await fetchProgressiveHint(
+      final feedback = await widget.hintRequester(
         widget.data.id,
         widget.data.submissionId,
         _hintLevel + 1,
@@ -6419,8 +6466,10 @@ class _TutorHintPanelState extends State<_TutorHintPanel> {
         _hintLevel = feedback['hint_level'] is int
             ? feedback['hint_level'] as int
             : _hintLevel + 1;
+        _hintId = feedback['hint_id']?.toString() ?? '';
         _loading = false;
       });
+      _confirmShown(_hintId);
     } on Object {
       if (mounted) {
         setState(() {
